@@ -30,3 +30,7 @@
 *.exe
 *.out
 *.app
+
+
+#Ignore vscode AI rules
+.github/instructions/codacy.instructions.md

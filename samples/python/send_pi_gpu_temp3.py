@@ -3,6 +3,8 @@
 // File: send_pi_gpu_temp3.py
 //
 // Usage: send_pi_cpu_temp host user password [guid]
+//        If no parameters are given they are read from .vscp-link-proto.conf
+//        (one value per line: host, user, password, guid (optional))
 //
 // Described here https://github.com/grodansparadis/vscp-samples/tree/master/samples/python
 //
@@ -13,7 +15,7 @@
 //
 // This file is part of the VSCP (http://www.vscp.org)
 //
-// Copyright (C) 2000-2025
+// Copyright (C) 2000-2026
 // Ake Hedman, Grodans Paradis AB, <akhe@grodansparadis.com>
 //
 // This file is distributed in the hope that it will be useful,
@@ -28,27 +30,58 @@
 //
 // cat /sys/class/thermal/thermal_zone0/temp
 
-send_hearbeat host user password
+send_pi_gpu_temp3 host user password [guid]
+
+Credentials can be stored in the local file in the script directory named .vscp-link-proto.conf. The file should
+contain one value per line: host, user, password, and optionally guid. Lines starting with '#' are ignored.
+
 """
 
 
-import getpass
-import sys
-import asyncio
-import telnetlib3
 import sys
 import os
+import uuid
+import asyncio
+import telnetlib3
 
-if ( len(sys.argv) < 4 ):
+def get_mac_address():
+	"""Return MAC address of local machine as 'AA:BB:CC:DD:EE:FF'."""
+	mac = uuid.getnode()
+	return ':'.join('%02X' % ((mac >> (8 * i)) & 0xFF) for i in reversed(range(6)))
+
+# Config file used when no command line parameters are given.
+# Format: one value per line - host, user, password, guid (optional).
+# Lines starting with '#' are ignored.
+CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".vscp-link-proto.conf")
+
+guid = "-"
+
+if ( len(sys.argv) >= 4 ):
+	host = sys.argv[1]
+	user = sys.argv[2]
+	password = sys.argv[3]
+	if ( len(sys.argv) > 4 ):
+		guid = sys.argv[4]
+elif ( len(sys.argv) == 1 ):
+	try:
+		with open(CONFIG_FILE) as f:
+			params = [line.strip() for line in f
+					if line.strip() and not line.lstrip().startswith('#')]
+	except OSError as e:
+		sys.exit("No parameters given and unable to read config file '%s' - aborting (%s)" % (CONFIG_FILE, e))
+	if ( len(params) < 3 ):
+		sys.exit("Config file '%s' must contain host, user and password - aborting" % CONFIG_FILE)
+	host = params[0]
+	user = params[1]
+	password = params[2]
+	if ( len(params) > 3 ):
+		guid = params[3]
+else:
 	sys.exit("Wrong number of parameters - aborting")
 
-#print(len(sys.argv))
-guid = "-"
-host = sys.argv[1]
-user = sys.argv[2]
-password = sys.argv[3]
-if ( len(sys.argv) > 4 ):
-	guid = sys.argv[4]
+# No GUID given - construct one from the MAC address of this machine
+if ( guid == "-" ):
+	guid = "FF:FF:FF:FF:FF:FF:FF:FE:" + get_mac_address() + ":00:00"
 
 temperature = os.popen("vcgencmd measure_temp").read()
 print(temperature)

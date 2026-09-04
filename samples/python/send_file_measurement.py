@@ -30,11 +30,18 @@
 // LOG_FORMAT "%R %.2C"
 //
 
+# m h  dom mon dow   command
+* * * * *  cd /root && touch ttt
+* * * * *  cd /root && touch test.log && ./.venv/bin/python3 send_heartbeat.py >> test.log 2>&1
+* * * * *  cd /root && ./.venv/bin/python3 send_cpu_temp.py
+* * * * *  cd /root && ./.venv/bin/python3 send_gpu_temp.py
+
+
 """
 
-import getpass
 import sys
-import telnetlib
+import asyncio
+import telnetlib3
 
 # host user password guid type unit sensorindex zone, subzone
 if ( len(sys.argv) < 6 ):
@@ -63,23 +70,11 @@ if ( len(sys.argv) > 9 ):
     subzone = sys.argv[9]
 
 
-
-# Conncet to VSCP daemon
-tn = telnetlib.Telnet(host, 9598)
-tn.read_until("+OK".encode('ascii'),2)
-
-# Login
-tn.write("user " .encode('ascii') + user.encode('ascii') + "\n".encode('ascii'))
-tn.read_until("+OK".encode('ascii'), 2)
-
-tn.write("pass " .encode('ascii') + password .encode('ascii') + "\n".encode('ascii'))
-
-tn.read_until("+OK - Success.".encode('ascii'),2)
-
-# For each line from piped digitemp output
+# Build one event per line from piped input
+events = []
 for line in sys.stdin:
 
-    strvalue = line;
+    strvalue = line
 
     event = "3,"		# Priority=normal
     event += "1040,"		# Level II measurement (string)
@@ -89,16 +84,51 @@ for line in sys.stdin:
     event += "0,"  		# Use obid of interface
     event += guid 		# add GUID to event
 
-    # Write temperature into the event (not line breaks)
+    # Write value into the event (no line breaks)
     for ch in strvalue:
         if  ( ( 0x0a != ord(ch) ) and ( 0x0d != ord(ch) ) ):
             event += ","
-            event += hex(ord(ch)) 
+            event += hex(ord(ch))
 
-    # Send event to server
     print("event=" + event)
-    tn.write("send " .encode('ascii') + event .encode('ascii') + "\n".encode('ascii')) 
-    tn.read_until("+OK - Success.".encode('ascii'),2)
+    events.append(event)
 
-tn.write("quit\n".encode('ascii'))
+
+async def shell(reader, writer):
+    rules = [
+            ('+OK', 'user ' + user),
+            ('+OK', 'pass ' + password),
+            ]
+    for ev in events:
+        rules.append(('+OK', 'send ' + ev))
+    rules.append(('+OK', 'quit'))
+
+    ruleiter = iter(rules)
+    expect, send = next(ruleiter)
+    while True:
+        outp = await reader.read(1024)
+        if not outp:
+          break
+
+        if expect in outp:
+            writer.write(send)
+            writer.write('\r\n')
+            try:
+                expect, send = next(ruleiter)
+            except StopIteration:
+                break
+
+        # display all server output
+        print(outp, flush=True)
+
+    # EOF
+    print()
+
+async def main():
+  reader, writer = await telnetlib3.open_connection(host, 9598, shell=shell)
+  await writer.protocol.waiter_closed
+
+
+if __name__ == '__main__':
+    asyncio.run(main())
 

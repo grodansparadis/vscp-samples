@@ -1,8 +1,10 @@
-#!/usr/bin/python2
+#!/usr/bin/python
 """
-// File: send_hearbeat.py
+// File: send_hearbeat3.py
 //
 // Usage: send_pi_cpu_temp host user password [guid]
+//        If no parameters are given they are read from send_heartbeat.conf
+//        (one value per line: host, user, password, guid (optional))
 //
 // Described here https://github.com/grodansparadis/vscp-samples/tree/master/samples/python
 //
@@ -13,7 +15,7 @@
 //
 // This file is part of the VSCP (http://www.vscp.org)
 //
-// Copyright (C) 2000-2021
+// Copyright (C) 2000-2026
 // Ake Hedman, Grodans Paradis AB, <akhe@grodansparadis.com>
 //
 // This file is distributed in the hope that it will be useful,
@@ -27,33 +29,70 @@
 // Boston, MA 02111-1307, USA.
 //
 // cat /sys/class/thermal/thermal_zone0/temp
+
+send_hearbeat.py
+
+cron example
+* * * * * root cd /root;./.venv/bin/python ./send_heartbeat.py 192.168.1.7
+
+.venv should have asyncio and telnetlib3 installed
+
+Credentials is stored in the local file in the current directory named .vscp-link-proto.conf. The file should
+contain one value per line: host, user, password, and optionally guid. Lines starting with '#' are ignored.
+
+# m h  dom mon dow   command
+* * * * *  cd /root && touch test.log && ./.venv/bin/python3 send_heartbeat.py >> test.log 2>&1
+* * * * *  cd /root && ./.venv/bin/python3 send_cpu_temp.py
+* * * * *  cd /root && ./.venv/bin/python3 send_gpu_temp.py
+
+
 """
 
-import getpass
-import sys
-import telnetlib
-import sys
 
-if ( len(sys.argv) < 4 ):
-	sys.exit("Wrong number of parameters - aborting")
+import sys
+import os
+import uuid
+import asyncio
+import telnetlib3
+
+def get_mac_address():
+	"""Return MAC address of local machine as 'AA:BB:CC:DD:EE:FF'."""
+	mac = uuid.getnode()
+	return ':'.join('%02X' % ((mac >> (8 * i)) & 0xFF) for i in reversed(range(6)))
+
+# Config file used when no command line parameters are given.
+# Format: one value per line - host, user, password, guid (optional).
+# Lines starting with '#' are ignored.
+CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".vscp-link-proto.conf")
 
 guid = "-"
-host = sys.argv[1]
-user = sys.argv[2]
-password = sys.argv[3]
-if ( len(sys.argv) > 3 ):
-	guid = sys.argv[4]
 
-# Connect to VSCP daemon
-tn = telnetlib.Telnet(host, 9598)
-tn.read_until("+OK",2)
+if ( len(sys.argv) >= 4 ):
+	host = sys.argv[1]
+	user = sys.argv[2]
+	password = sys.argv[3]
+	if ( len(sys.argv) > 4 ):
+		guid = sys.argv[4]
+elif ( len(sys.argv) == 1 ):
+	try:
+		with open(CONFIG_FILE) as f:
+			params = [line.strip() for line in f
+					if line.strip() and not line.lstrip().startswith('#')]
+	except OSError as e:
+		sys.exit("No parameters given and unable to read config file '%s' - aborting (%s)" % (CONFIG_FILE, e))
+	if ( len(params) < 3 ):
+		sys.exit("Config file '%s' must contain host, user and password - aborting" % CONFIG_FILE)
+	host = params[0]
+	user = params[1]
+	password = params[2]
+	if ( len(params) > 3 ):
+		guid = params[3]
+else:
+	sys.exit("Wrong number of parameters - aborting")
 
-# Login
-tn.write("user " + user + "\n")
-tn.read_until("+OK", 2)
-
-tn.write("pass " + password + "\n")
-tn.read_until("+OK - Success.",2)
+# No GUID given - construct one from the MAC address of this machine
+if ( guid == "-" ):
+	guid = "FF:FF:FF:FF:FF:FF:FF:FE:" + get_mac_address() + ":00:00"
 
 event = "3,"		# Priority=normal
 event += "20,9,"	# Heartbeat
@@ -63,9 +102,39 @@ event += "0,"  		# Use obid of interface
 event += guid  + ","	# add GUID to event
 event += "0,255,255"    # To all zones/subzones
 
-# Send event to server
-tn.write("send " + event + "\n")
-tn.read_until("+OK - Success.",2)
+async def shell(reader, writer):
+    rules = [
+            ('+OK', 'user admin'),
+            ('+OK', 'pass secret'),
+            ('+OK', 'send ' + event),
+            ('+OK', 'quit'),
+            ]
 
-tn.write("quit\n")
+    ruleiter = iter(rules)
+    expect, send = next(ruleiter)
+    while True:
+        outp = await reader.read(1024)
+        if not outp:
+          break
 
+        if expect in outp:
+            writer.write(send)
+            writer.write('\r\n')
+            try:
+                expect, send = next(ruleiter)
+            except StopIteration:
+                break
+
+        # display all server output
+        print(outp, flush=True)
+
+    # EOF
+    print()
+
+async def main():
+  reader, writer = await telnetlib3.open_connection(host, 9598, shell=shell)
+  await writer.protocol.waiter_closed
+
+
+if __name__ == '__main__':
+    asyncio.run(main())
