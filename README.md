@@ -1,6 +1,6 @@
 # VCSP Samples
 
-<img src="https://vscp.org/images/logo.png" width="200px" alt="VSCP logo">
+<img src="./logo.png" width="200px" alt="VSCP logo">
 
 VSCP sample contains different examples for VSCP & Friends
 
